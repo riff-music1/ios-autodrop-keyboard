@@ -73,28 +73,52 @@ final class KeyboardLayoutContainer {
 
     func showPage(_ page: KeyboardPage) {
         currentPage = page
+        resetAllTouchStates()
         qwertyGrid.isHidden = (page != .qwerty)
         symbolsGrid.isHidden = (page != .symbols)
         secondarySymbolsGrid.isHidden = (page != .secondarySymbols)
         numpadGrid.isHidden = (page != .numpad)
     }
 
-    func updateShiftState(_ state: KeyboardShiftState, fontSize: CGFloat) {
+    func resetAllTouchStates() {
+        for button in allButtons {
+            button.resetTouchState()
+        }
+    }
+
+    func applyTheme(
+        _ theme: ResolvedKeyboardTheme,
+        shiftState: KeyboardShiftState,
+        fontSize: CGFloat,
+        skipPressAnimationForLetters: Bool
+    ) {
+        for button in allButtons {
+            button.applyTheme(theme)
+            if button.lowercaseChar != nil {
+                button.skipPressAnimation = skipPressAnimationForLetters
+            }
+        }
+        for shiftButton in shiftButtons {
+            shiftButton.applyShiftVisualState(shiftState, fontSize: fontSize, theme: theme)
+        }
+    }
+
+    func updateShiftState(_ state: KeyboardShiftState, fontSize: CGFloat, theme: ResolvedKeyboardTheme) {
         let isUpper = state.isUppercase
         for button in letterButtons {
             button.applyCase(uppercase: isUpper)
         }
         for shiftButton in shiftButtons {
-            shiftButton.applyShiftVisualState(state, fontSize: fontSize)
+            shiftButton.applyShiftVisualState(state, fontSize: fontSize, theme: theme)
         }
     }
 
-    func updateFontSize(_ fontSize: CGFloat, shiftState: KeyboardShiftState) {
+    func updateFontSize(_ fontSize: CGFloat, shiftState: KeyboardShiftState, theme: ResolvedKeyboardTheme) {
         for button in allButtons {
             button.updateFontSize(fontSize)
         }
         for shiftButton in shiftButtons {
-            shiftButton.applyShiftVisualState(shiftState, fontSize: fontSize)
+            shiftButton.applyShiftVisualState(shiftState, fontSize: fontSize, theme: theme)
         }
     }
 
@@ -163,10 +187,7 @@ final class KeyboardLayoutContainer {
         spacerMatch.priority = UILayoutPriority(998)
         let row2WidthMatch = row2Buttons[0].widthAnchor.constraint(equalTo: referenceKey.widthAnchor)
         row2WidthMatch.priority = UILayoutPriority(998)
-        NSLayoutConstraint.activate([
-            spacerMatch,
-            row2WidthMatch
-        ])
+        NSLayoutConstraint.activate([spacerMatch, row2WidthMatch])
 
         // Row 3: Shift + Z-M + Backspace
         let shiftBtn = KeyButton(
@@ -208,7 +229,7 @@ final class KeyboardLayoutContainer {
         shiftBackspaceMatch.priority = UILayoutPriority(998)
         NSLayoutConstraint.activate([row3WidthMatch, shiftBackspaceMatch])
 
-        // Row 4: ?123 + Globe + Spacebar + Period + Drop/Return
+        // Row 4: ?123 + Globe + Spacebar + Comma + Dot(.) Accent Key
         let row4Stack = buildStandardBottomRow(
             leftTitle: "?123",
             leftAction: .switchToSymbols,
@@ -249,7 +270,6 @@ final class KeyboardLayoutContainer {
         }
         allRowStacks.append(row2Stack)
 
-        // Row 3: toggle + [. , ? ! '] + Backspace
         let toggleBtn = KeyButton(
             action: row3ToggleAction,
             style: .special,
@@ -318,13 +338,13 @@ final class KeyboardLayoutContainer {
         [btn1, btn2, btn3, backspaceBtn].forEach { row1Stack.addArrangedSubview($0) }
         allRowStacks.append(row1Stack)
 
-        // Row 2: 4 | 5 | 6 | .
+        // Row 2: 4 | 5 | 6 | -
         let row2Stack = makeHorizontalStack(distribution: .fillEqually, spacing: gap)
         let btn4 = makeCharButton("4", style: .numpadDigit, fontSize: fontSize, configureButton: configureButton)
         let btn5 = makeCharButton("5", style: .numpadDigit, fontSize: fontSize, configureButton: configureButton)
         let btn6 = makeCharButton("6", style: .numpadDigit, fontSize: fontSize, configureButton: configureButton)
-        let dotBtn = makeCharButton(".", style: .special, fontSize: fontSize, configureButton: configureButton)
-        [btn4, btn5, btn6, dotBtn].forEach { row2Stack.addArrangedSubview($0) }
+        let minusBtn = makeCharButton("-", style: .special, fontSize: fontSize, configureButton: configureButton)
+        [btn4, btn5, btn6, minusBtn].forEach { row2Stack.addArrangedSubview($0) }
         allRowStacks.append(row2Stack)
 
         // Row 3: 7 | 8 | 9 | Space
@@ -337,7 +357,7 @@ final class KeyboardLayoutContainer {
         [btn7, btn8, btn9, spaceBtn].forEach { row3Stack.addArrangedSubview($0) }
         allRowStacks.append(row3Stack)
 
-        // Row 4: ABC | 0 | [Globe (if needed) + Drop/Return]
+        // Row 4: ABC | 0 | [Globe (if needed) + Dedicated Dot (.) Key]
         let abcBtn = KeyButton(action: .switchToLetters, style: .special, title: "ABC", fontSize: fontSize)
         registerButton(abcBtn, configureButton: configureButton)
 
@@ -346,14 +366,14 @@ final class KeyboardLayoutContainer {
         let globeBtn = KeyButton(action: .globe, style: .special, symbolName: "globe", fontSize: fontSize)
         registerButton(globeBtn, configureButton: configureButton)
 
-        let dropBtn = KeyButton(action: .dropReturn, style: .accent, title: "Drop", fontSize: fontSize)
-        registerButton(dropBtn, configureButton: configureButton)
-        dropBtn.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        dropBtn.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let dotAccentBtn = KeyButton(action: .dotKey, style: .accent, title: ".", fontSize: fontSize)
+        registerButton(dotAccentBtn, configureButton: configureButton)
+        dotAccentBtn.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        dotAccentBtn.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let rightActionsStack = makeHorizontalStack(distribution: .fill, spacing: gap)
         rightActionsStack.addArrangedSubview(globeBtn)
-        rightActionsStack.addArrangedSubview(dropBtn)
+        rightActionsStack.addArrangedSubview(dotAccentBtn)
         rightActionsStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
         allRowStacks.append(rightActionsStack)
 
@@ -398,17 +418,17 @@ final class KeyboardLayoutContainer {
         spaceBtn.setContentHuggingPriority(.defaultLow, for: .horizontal)
         spaceBtn.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let periodBtn = makeCharButton(".", style: .special, fontSize: fontSize, configureButton: configureButton)
+        let commaBtn = makeCharButton(",", style: .special, fontSize: fontSize, configureButton: configureButton)
 
-        let dropBtn = KeyButton(action: .dropReturn, style: .accent, title: "Drop", fontSize: fontSize)
-        registerButton(dropBtn, configureButton: configureButton)
+        let dotAccentBtn = KeyButton(action: .dotKey, style: .accent, title: ".", fontSize: fontSize)
+        registerButton(dotAccentBtn, configureButton: configureButton)
 
         let rowStack = makeHorizontalStack(distribution: .fill, spacing: gap)
         rowStack.addArrangedSubview(leftBtn)
         rowStack.addArrangedSubview(globeBtn)
         rowStack.addArrangedSubview(spaceBtn)
-        rowStack.addArrangedSubview(periodBtn)
-        rowStack.addArrangedSubview(dropBtn)
+        rowStack.addArrangedSubview(commaBtn)
+        rowStack.addArrangedSubview(dotAccentBtn)
         allRowStacks.append(rowStack)
 
         let leftWidth = leftBtn.widthAnchor.constraint(equalTo: rowStack.widthAnchor, multiplier: 0.14)
@@ -418,13 +438,13 @@ final class KeyboardLayoutContainer {
         globeWidth.priority = UILayoutPriority(998)
         globeEntries.append((button: globeBtn, widthConstraint: globeWidth))
 
-        let periodWidth = periodBtn.widthAnchor.constraint(equalTo: rowStack.widthAnchor, multiplier: 0.11)
-        periodWidth.priority = UILayoutPriority(998)
+        let commaWidth = commaBtn.widthAnchor.constraint(equalTo: rowStack.widthAnchor, multiplier: 0.11)
+        commaWidth.priority = UILayoutPriority(998)
 
-        let dropWidth = dropBtn.widthAnchor.constraint(equalTo: rowStack.widthAnchor, multiplier: 0.21)
-        dropWidth.priority = UILayoutPriority(998)
+        let dotWidth = dotAccentBtn.widthAnchor.constraint(equalTo: rowStack.widthAnchor, multiplier: 0.21)
+        dotWidth.priority = UILayoutPriority(998)
 
-        NSLayoutConstraint.activate([leftWidth, globeWidth, periodWidth, dropWidth])
+        NSLayoutConstraint.activate([leftWidth, globeWidth, commaWidth, dotWidth])
         return rowStack
     }
 

@@ -1,26 +1,81 @@
 import UIKit
 
-enum AutoDropTheme {
-    static let background = UIColor(hex: AutoDropPalette.backgroundHex)
-    static let toolbarBackground = UIColor(hex: AutoDropPalette.toolbarHex)
-    static let cardBackground = UIColor(hex: AutoDropPalette.cardHex)
-    static let standardKey = UIColor(hex: AutoDropPalette.standardKeyHex)
-    static let specialKey = UIColor(hex: AutoDropPalette.specialKeyHex)
-    static let pressedKey = UIColor(hex: AutoDropPalette.pressedKeyHex)
-    static let accent = UIColor(hex: AutoDropPalette.accentHex)
-    static let accentPressed = UIColor(hex: 0xD94582)
-    static let accentFlash = UIColor(hex: 0xFF8EC0)
-    static let primaryText = UIColor(hex: AutoDropPalette.primaryTextHex)
-    static let secondaryText = UIColor(hex: AutoDropPalette.secondaryTextHex)
-    static let pillInactive = UIColor(hex: 0x262626)
-    static let divider = UIColor(hex: 0x282828)
-}
+struct ResolvedKeyboardTheme {
+    let background: UIColor
+    let toolbarBackground: UIColor
+    let standardKey: UIColor
+    let specialKey: UIColor
+    let pressedKey: UIColor
+    let accent: UIColor
+    let accentPressed: UIColor
+    let accentFlash: UIColor
+    let accentText: UIColor
+    let primaryText: UIColor
+    let secondaryText: UIColor
+    let pillInactive: UIColor
+    let divider: UIColor
+    let keyBorderColor: UIColor?
+    let photoDimAlpha: CGFloat
+    let hasBackgroundPhoto: Bool
 
-extension UIColor {
-    convenience init(hex: UInt32, alpha: CGFloat = 1.0) {
-        let r = CGFloat((hex >> 16) & 0xFF) / 255.0
-        let g = CGFloat((hex >> 8) & 0xFF) / 255.0
-        let b = CGFloat(hex & 0xFF) / 255.0
-        self.init(red: r, green: g, blue: b, alpha: alpha)
+    static func resolve(from settings: AutoDropThemeSettings) -> ResolvedKeyboardTheme {
+        let palette = settings.preset.palette
+        let accentHex = settings.resolvedAccentHex
+        let accentColor = UIColor(hex: accentHex)
+
+        let opacity = CGFloat(AutoDropConfig.clamp(settings.keyOpacityPercent, to: AutoDropConfig.keyOpacityRange) / 100.0)
+        let keyAlpha: CGFloat = settings.hasBackgroundPhoto ? opacity : max(0.35, opacity)
+        let toolbarAlpha: CGFloat = settings.hasBackgroundPhoto ? max(0.28, opacity * 0.92) : 1.0
+
+        let resolvedPrimaryText: UIColor
+        switch settings.keyTextColorMode {
+        case .auto:
+            resolvedPrimaryText = settings.hasBackgroundPhoto ? .white : UIColor(hex: palette.primaryTextHex)
+        case .white:
+            resolvedPrimaryText = .white
+        case .black:
+            resolvedPrimaryText = UIColor(hex: 0x151515)
+        }
+
+        let resolvedSecondaryText: UIColor = settings.hasBackgroundPhoto
+            ? UIColor.white.withAlphaComponent(0.75)
+            : UIColor(hex: palette.secondaryTextHex)
+
+        let baseStandardKey = UIColor(hex: palette.standardKeyHex)
+        let baseSpecialKey = UIColor(hex: palette.specialKeyHex)
+        let baseToolbar = UIColor(hex: palette.toolbarHex)
+        let basePressed = UIColor(hex: palette.pressedKeyHex)
+
+        let accentTextColor: UIColor = accentColor.isLightColor ? UIColor(hex: 0x151515) : .white
+
+        let borderColor: UIColor?
+        if settings.showKeyBorders {
+            if palette.isLight && !settings.hasBackgroundPhoto {
+                borderColor = UIColor.black.withAlphaComponent(0.14)
+            } else {
+                borderColor = UIColor.white.withAlphaComponent(0.22)
+            }
+        } else {
+            borderColor = nil
+        }
+
+        return ResolvedKeyboardTheme(
+            background: UIColor(hex: palette.backgroundHex),
+            toolbarBackground: baseToolbar.withAlphaComponent(toolbarAlpha),
+            standardKey: baseStandardKey.withAlphaComponent(keyAlpha),
+            specialKey: baseSpecialKey.withAlphaComponent(keyAlpha),
+            pressedKey: basePressed.withAlphaComponent(min(1.0, keyAlpha + 0.12)),
+            accent: accentColor,
+            accentPressed: accentColor.withAlphaComponent(0.78),
+            accentFlash: accentColor.isLightColor ? UIColor.white : accentColor.withAlphaComponent(0.65),
+            accentText: accentTextColor,
+            primaryText: resolvedPrimaryText,
+            secondaryText: resolvedSecondaryText,
+            pillInactive: baseSpecialKey.withAlphaComponent(settings.hasBackgroundPhoto ? max(0.45, keyAlpha) : 1.0),
+            divider: palette.isLight ? UIColor.black.withAlphaComponent(0.12) : UIColor.white.withAlphaComponent(0.10),
+            keyBorderColor: borderColor,
+            photoDimAlpha: CGFloat(AutoDropConfig.clamp(settings.photoDimPercent, to: AutoDropConfig.photoDimRange) / 100.0),
+            hasBackgroundPhoto: settings.hasBackgroundPhoto
+        )
     }
 }

@@ -1,12 +1,26 @@
 import UIKit
+import UniformTypeIdentifiers
 
 @objc
 public final class KeyboardViewController: UIInputViewController {
-    private var settings: AutoDropSettingsSnapshot = AutoDropConfig.load()
+    private var config: AutoDropConfiguration = AutoDropConfig.loadConfiguration()
+    private var resolvedTheme: ResolvedKeyboardTheme = ResolvedKeyboardTheme.resolve(from: .defaultValue)
+
+    private var currentSettings: AutoDropProfileSettings {
+        get { config.currentSettings }
+        set { config.currentSettings = newValue }
+    }
+
     private var shiftState: KeyboardShiftState = .lowercase
     private var lastShiftTapTime: TimeInterval = 0
     private var isResizerOpen = false
+    private var isViewVisible = false
     private var hasPendingWordChars = false
+    private var numpadDigitCounter = 0
+    private var wasAutoSwitchedToNumpad = false
+    private var manualPageOverride = false
+    private var lastDetectedKeyboardType: UIKeyboardType?
+    private var abcFlushToken: UInt64 = 0
 
     private var debounceTimer: Timer?
     private var backspaceDelayTimer: Timer?
@@ -14,6 +28,8 @@ public final class KeyboardViewController: UIInputViewController {
     private var backspaceRepeatCount = 0
 
     private let rootContainerView = UIView()
+    private let backgroundImageView = UIImageView()
+    private let photoDimView = UIView()
     private var heightConstraint: NSLayoutConstraint?
 
     private var impactLight: UIImpactFeedbackGenerator?
@@ -30,31 +46,40 @@ public final class KeyboardViewController: UIInputViewController {
     public override func viewDidLoad() {
         super.viewDidLoad()
 
-        view.backgroundColor = AutoDropTheme.background
+        resolvedTheme = ResolvedKeyboardTheme.resolve(from: config.theme)
+        view.backgroundColor = resolvedTheme.background
         inputView?.allowsSelfSizing = true
 
         setupRootContainer()
         setupViews()
         setupHeightConstraint()
-        applyLoadedSettings(syncPageForMode: true, layoutNow: false)
+        applyFullConfiguration(syncPageForMode: true, layoutNow: false)
+        loadBackgroundPhotoAsync()
     }
 
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        reloadSettingsFromDisk(layoutNow: false)
+        isViewVisible = true
+        manualPageOverride = false
+        lastDetectedKeyboardType = nil
+        reloadConfigurationFromDisk(layoutNow: false)
         layoutContainer?.updateGlobeVisibility(needsInputModeSwitchKey)
         updateKeyboardHeight(layoutNow: false)
+        applyContextAutoDetection()
     }
 
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        isViewVisible = true
         layoutContainer?.updateGlobeVisibility(needsInputModeSwitchKey)
         updateKeyboardHeight(layoutNow: true)
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        isViewVisible = false
         cancelAllTimers()
+        layoutContainer?.resetAllTouchStates()
     }
 
     public override func viewDidLayoutSubviews() {
@@ -79,22 +104,46 @@ public final class KeyboardViewController: UIInputViewController {
         layoutContainer?.updateGlobeVisibility(needsInputModeSwitchKey)
         if textDocumentProxy.documentContextBeforeInput != nil && !hasNonEmptyLineBeforeCursor() {
             hasPendingWordChars = false
+            numpadDigitCounter = 0
             cancelDebounceTimer()
         }
+        applyContextAutoDetection()
     }
 
     // MARK: - Setup
 
     private func setupRootContainer() {
         rootContainerView.translatesAutoresizingMaskIntoConstraints = false
-        rootContainerView.backgroundColor = AutoDropTheme.background
+        rootContainerView.clipsToBounds = true
         view.addSubview(rootContainerView)
+
+        backgroundImageView.translatesAutoresizingMaskIntoConstraints = false
+        backgroundImageView.contentMode = .scaleAspectFill
+        backgroundImageView.clipsToBounds = true
+        backgroundImageView.isHidden = true
+
+        photoDimView.translatesAutoresizingMaskIntoConstraints = false
+        photoDimView.isUserInteractionEnabled = false
+        photoDimView.isHidden = true
+
+        rootContainerView.addSubview(backgroundImageView)
+        rootContainerView.addSubview(photoDimView)
 
         NSLayoutConstraint.activate([
             rootContainerView.topAnchor.constraint(equalTo: view.topAnchor),
             rootContainerView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             rootContainerView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            rootContainerView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            rootContainerView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            backgroundImageView.topAnchor.constraint(equalTo: rootContainerView.topAnchor),
+            backgroundImageView.leadingAnchor.constraint(equalTo: rootContainerView.leadingAnchor),
+            backgroundImageView.trailingAnchor.constraint(equalTo: rootContainerView.trailingAnchor),
+            backgroundImageView.bottomAnchor.constraint(equalTo: rootContainerView.bottomAnchor),
+
+            photoDimView.topAnchor.constraint(equalTo: rootContainerView.topAnchor),
+            photoDimView.leadingAnchor.constraint(equalTo: rootContainerView.leadingAnchor),
+            photoDimView.trailingAnchor.constraint(equalTo: rootContainerView.trailingAnchor),
+            photoDimView.bottomAnchor.constraint(equalTo: rootContainerView.bottomAnchor)
         ])
     }
 
@@ -102,16 +151,19 @@ public final class KeyboardViewController: UIInputViewController {
         toolbarView.onSelectMode = { [weak self] mode in
             self?.selectMode(mode)
         }
-        toolbarView.onTapDelayChip = { [weak self] in
-            self?.cycleDelayPreset()
+        toolbarView.onTapProfileChip = { [weak self] in
+            self?.cycleProfilePreset()
         }
-        toolbarView.onTapResize = { [weak self] in
+        toolbarView.onTapQuickChip = { [weak self] in
+            self?.cycleQuickChip()
+        }
+        toolbarView.onTapSettings = { [weak self] in
             self?.toggleResizerOverlay()
         }
 
         let container = KeyboardLayoutContainer(
-            fontSize: CGFloat(settings.keyFontSize),
-            gap: CGFloat(settings.keyGapMode.spacing),
+            fontSize: CGFloat(currentSettings.keyFontSize),
+            gap: CGFloat(currentSettings.keyGapMode.spacing),
             needsGlobe: needsInputModeSwitchKey
         ) { [weak self] button in
             self?.wireKeyButton(button)
@@ -120,68 +172,7 @@ public final class KeyboardViewController: UIInputViewController {
 
         resizerOverlay.isHidden = true
         resizerOverlay.alpha = 0.0
-        resizerOverlay.onModeChanged = { [weak self] mode in
-            self?.selectMode(mode)
-        }
-        resizerOverlay.onNumberDelayChanged = { [weak self] seconds in
-            guard let self = self else { return }
-            self.settings.numberDelaySeconds = AutoDropConfig.clamp(seconds, to: AutoDropConfig.numberDelayRange)
-            AutoDropConfig.save(self.settings)
-            self.toolbarView.update(with: self.settings, isResizerOpen: self.isResizerOpen)
-        }
-        resizerOverlay.onWordDelayChanged = { [weak self] seconds in
-            guard let self = self else { return }
-            self.settings.wordDelaySeconds = AutoDropConfig.clamp(seconds, to: AutoDropConfig.wordDelayRange)
-            AutoDropConfig.save(self.settings)
-            self.toolbarView.update(with: self.settings, isResizerOpen: self.isResizerOpen)
-        }
-        resizerOverlay.onWordTriggerChanged = { [weak self] trigger in
-            guard let self = self else { return }
-            self.playHaptic(.light)
-            self.settings.wordTrigger = trigger
-            AutoDropConfig.save(self.settings)
-            self.resizerOverlay.update(with: self.settings)
-            self.toolbarView.update(with: self.settings, isResizerOpen: self.isResizerOpen)
-        }
-        resizerOverlay.onHeightPtChanged = { [weak self] heightPt in
-            guard let self = self else { return }
-            self.settings.keyboardHeightPt = AutoDropConfig.clamp(heightPt, to: AutoDropConfig.heightPtRange)
-            self.updateKeyboardHeight(layoutNow: true)
-            AutoDropConfig.save(self.settings)
-        }
-        resizerOverlay.onFontSizeChanged = { [weak self] fontSize in
-            guard let self = self else { return }
-            let clamped = AutoDropConfig.clamp(fontSize, to: AutoDropConfig.fontSizeRange)
-            let previousPt = Int(self.settings.keyFontSize.rounded())
-            let nextPt = Int(clamped.rounded())
-            self.settings.keyFontSize = Double(nextPt)
-            if previousPt != nextPt {
-                self.layoutContainer?.updateFontSize(CGFloat(nextPt), shiftState: self.shiftState)
-            }
-            AutoDropConfig.save(self.settings)
-        }
-        resizerOverlay.onGapModeChanged = { [weak self] gapMode in
-            guard let self = self else { return }
-            self.playHaptic(.light)
-            self.settings.keyGapMode = gapMode
-            self.layoutContainer?.updateGap(CGFloat(gapMode.spacing))
-            self.resizerOverlay.update(with: self.settings)
-            AutoDropConfig.save(self.settings)
-        }
-        resizerOverlay.onHapticsChanged = { [weak self] enabled in
-            guard let self = self else { return }
-            self.settings.hapticsEnabled = enabled
-            AutoDropConfig.save(self.settings)
-            if enabled {
-                self.playHaptic(.light)
-            }
-        }
-        resizerOverlay.onReset = { [weak self] in
-            self?.resetAllSettings()
-        }
-        resizerOverlay.onDone = { [weak self] in
-            self?.setResizerOverlayVisible(false)
-        }
+        wireOverlayCallbacks()
 
         rootContainerView.addSubview(toolbarView)
         rootContainerView.addSubview(container.rootView)
@@ -213,6 +204,106 @@ public final class KeyboardViewController: UIInputViewController {
         ])
     }
 
+    private func wireOverlayCallbacks() {
+        resizerOverlay.onPasteSyncTapped = { [weak self] in
+            self?.handlePasteSyncFromClipboard()
+        }
+        resizerOverlay.onProfileChanged = { [weak self] preset in
+            self?.selectProfile(preset)
+        }
+        resizerOverlay.onModeChanged = { [weak self] mode in
+            self?.selectMode(mode)
+        }
+        resizerOverlay.onAbcFlushDelayChanged = { [weak self] ms in
+            guard let self = self else { return }
+            self.currentSettings.abcFlushDelayMs = AutoDropConfig.clampInt(ms, to: AutoDropConfig.abcFlushDelayRange)
+            self.saveAndRefreshToolbar()
+        }
+        resizerOverlay.onNumberTriggerChanged = { [weak self] trigger in
+            guard let self = self else { return }
+            self.playHaptic(.light)
+            self.currentSettings.numberTrigger = trigger
+            self.numpadDigitCounter = 0
+            self.cancelDebounceTimer()
+            self.saveAndRefreshAllUI()
+        }
+        resizerOverlay.onNumberPauseDelayChanged = { [weak self] ms in
+            guard let self = self else { return }
+            self.currentSettings.numberPauseDelayMs = AutoDropConfig.clampInt(ms, to: AutoDropConfig.numberPauseDelayRange)
+            self.saveAndRefreshToolbar()
+        }
+        resizerOverlay.onWordTriggerChanged = { [weak self] trigger in
+            guard let self = self else { return }
+            self.playHaptic(.light)
+            self.currentSettings.wordTrigger = trigger
+            self.cancelDebounceTimer()
+            self.saveAndRefreshAllUI()
+        }
+        resizerOverlay.onWordPauseDelayChanged = { [weak self] ms in
+            guard let self = self else { return }
+            self.currentSettings.wordPauseDelayMs = AutoDropConfig.clampInt(ms, to: AutoDropConfig.wordPauseDelayRange)
+            self.saveAndRefreshToolbar()
+        }
+        resizerOverlay.onAutoDotChanged = { [weak self] enabled in
+            guard let self = self else { return }
+            self.currentSettings.autoDotBeforeDrop = enabled
+            AutoDropConfig.saveConfiguration(self.config)
+        }
+        resizerOverlay.onDotOnlyChanged = { [weak self] enabled in
+            guard let self = self else { return }
+            self.currentSettings.dotOnlyNoNewline = enabled
+            AutoDropConfig.saveConfiguration(self.config)
+        }
+        resizerOverlay.onAutoDetectChanged = { [weak self] enabled in
+            guard let self = self else { return }
+            self.currentSettings.autoDetectLayout = enabled
+            AutoDropConfig.saveConfiguration(self.config)
+            self.applyContextAutoDetection()
+        }
+        resizerOverlay.onHeightPtChanged = { [weak self] heightPt in
+            guard let self = self else { return }
+            self.currentSettings.keyboardHeightPt = AutoDropConfig.clamp(heightPt, to: AutoDropConfig.heightPtRange)
+            self.updateKeyboardHeight(layoutNow: true)
+            AutoDropConfig.saveConfiguration(self.config)
+        }
+        resizerOverlay.onFontSizeChanged = { [weak self] fontSize in
+            guard let self = self else { return }
+            let clamped = AutoDropConfig.clamp(fontSize, to: AutoDropConfig.fontSizeRange)
+            let previousPt = Int(self.currentSettings.keyFontSize.rounded())
+            let nextPt = Int(clamped.rounded())
+            self.currentSettings.keyFontSize = Double(nextPt)
+            if previousPt != nextPt {
+                self.layoutContainer?.updateFontSize(
+                    CGFloat(nextPt),
+                    shiftState: self.shiftState,
+                    theme: self.resolvedTheme
+                )
+            }
+            AutoDropConfig.saveConfiguration(self.config)
+        }
+        resizerOverlay.onGapModeChanged = { [weak self] gapMode in
+            guard let self = self else { return }
+            self.playHaptic(.light)
+            self.currentSettings.keyGapMode = gapMode
+            self.layoutContainer?.updateGap(CGFloat(gapMode.spacing))
+            self.saveAndRefreshAllUI()
+        }
+        resizerOverlay.onHapticsChanged = { [weak self] enabled in
+            guard let self = self else { return }
+            self.currentSettings.hapticsEnabled = enabled
+            AutoDropConfig.saveConfiguration(self.config)
+            if enabled {
+                self.playHaptic(.light)
+            }
+        }
+        resizerOverlay.onReset = { [weak self] in
+            self?.resetActiveProfileSettings()
+        }
+        resizerOverlay.onDone = { [weak self] in
+            self?.setResizerOverlayVisible(false)
+        }
+    }
+
     private func setupHeightConstraint() {
         let constraint = rootContainerView.heightAnchor.constraint(equalToConstant: targetKeyboardHeight())
         constraint.priority = UILayoutPriority(999)
@@ -221,7 +312,7 @@ public final class KeyboardViewController: UIInputViewController {
     }
 
     private func targetKeyboardHeight() -> CGFloat {
-        let portraitPt = CGFloat(AutoDropConfig.clamp(settings.keyboardHeightPt, to: AutoDropConfig.heightPtRange))
+        let portraitPt = CGFloat(AutoDropConfig.clamp(currentSettings.keyboardHeightPt, to: AutoDropConfig.heightPtRange))
         if isLandscapeOrientation() {
             let screenHeight = view.window?.windowScene?.screen.bounds.height ?? 390.0
             let scaled = (portraitPt * 0.68).rounded()
@@ -257,20 +348,42 @@ public final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    // MARK: - Settings Sync
+    // MARK: - Configuration & Theme Application
 
-    private func reloadSettingsFromDisk(layoutNow: Bool) {
-        let loaded = AutoDropConfig.load()
-        let modeChanged = (loaded.mode != settings.mode)
-        settings = loaded
-        applyLoadedSettings(syncPageForMode: modeChanged, layoutNow: layoutNow)
+    private func reloadConfigurationFromDisk(layoutNow: Bool) {
+        let loaded = AutoDropConfig.loadConfiguration()
+        let modeChanged = (loaded.currentSettings.mode != currentSettings.mode)
+        let photoChanged = (loaded.theme.hasBackgroundPhoto != config.theme.hasBackgroundPhoto)
+        config = loaded
+        applyFullConfiguration(syncPageForMode: modeChanged, layoutNow: layoutNow)
+        if photoChanged {
+            loadBackgroundPhotoAsync()
+        }
     }
 
-    private func applyLoadedSettings(syncPageForMode: Bool, layoutNow: Bool) {
-        toolbarView.update(with: settings, isResizerOpen: isResizerOpen)
-        resizerOverlay.update(with: settings)
-        layoutContainer?.updateFontSize(CGFloat(settings.keyFontSize), shiftState: shiftState)
+    private func applyFullConfiguration(syncPageForMode: Bool, layoutNow: Bool) {
+        resolvedTheme = ResolvedKeyboardTheme.resolve(from: config.theme)
+        let settings = currentSettings
+
+        view.backgroundColor = resolvedTheme.background
+        rootContainerView.backgroundColor = resolvedTheme.background
+
+        photoDimView.backgroundColor = UIColor.black.withAlphaComponent(resolvedTheme.photoDimAlpha)
+        photoDimView.isHidden = !config.theme.hasBackgroundPhoto
+        backgroundImageView.isHidden = !config.theme.hasBackgroundPhoto
+
+        let skipLettersAnim = (settings.mode == .abc)
+        layoutContainer?.applyTheme(
+            resolvedTheme,
+            shiftState: shiftState,
+            fontSize: CGFloat(settings.keyFontSize),
+            skipPressAnimationForLetters: skipLettersAnim
+        )
+        layoutContainer?.updateFontSize(CGFloat(settings.keyFontSize), shiftState: shiftState, theme: resolvedTheme)
         layoutContainer?.updateGap(CGFloat(settings.keyGapMode.spacing))
+
+        toolbarView.update(with: config, theme: resolvedTheme, isDrawerOpen: isResizerOpen)
+        resizerOverlay.update(with: config, theme: resolvedTheme)
         updateKeyboardHeight(layoutNow: layoutNow)
 
         if syncPageForMode {
@@ -282,23 +395,99 @@ public final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    // MARK: - Key Wiring
+    private func loadBackgroundPhotoAsync() {
+        guard config.theme.hasBackgroundPhoto else {
+            backgroundImageView.image = nil
+            backgroundImageView.isHidden = true
+            photoDimView.isHidden = true
+            return
+        }
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let loadedImage = KeyboardImageHelper.loadBackgroundImage()
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                if self.config.theme.hasBackgroundPhoto, let image = loadedImage {
+                    self.backgroundImageView.image = image
+                    self.backgroundImageView.isHidden = false
+                    self.photoDimView.isHidden = false
+                } else {
+                    self.backgroundImageView.image = nil
+                    self.backgroundImageView.isHidden = true
+                    self.photoDimView.isHidden = true
+                    if self.config.theme.hasBackgroundPhoto {
+                        self.config.theme.hasBackgroundPhoto = false
+                        AutoDropConfig.saveConfiguration(self.config)
+                        self.applyFullConfiguration(syncPageForMode: false, layoutNow: false)
+                    }
+                }
+            }
+        }
+    }
+
+    private func saveAndRefreshToolbar() {
+        AutoDropConfig.saveConfiguration(config)
+        toolbarView.update(with: config, theme: resolvedTheme, isDrawerOpen: isResizerOpen)
+    }
+
+    private func saveAndRefreshAllUI() {
+        AutoDropConfig.saveConfiguration(config)
+        toolbarView.update(with: config, theme: resolvedTheme, isDrawerOpen: isResizerOpen)
+        resizerOverlay.update(with: config, theme: resolvedTheme)
+    }
+
+    // MARK: - Smart Context Auto-Detection
+
+    private func isNumericKeyboardType(_ kType: UIKeyboardType) -> Bool {
+        switch kType {
+        case .numberPad, .phonePad, .decimalPad, .asciiCapableNumberPad:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func applyContextAutoDetection() {
+        let kType = textDocumentProxy.keyboardType ?? .default
+        if lastDetectedKeyboardType != kType {
+            lastDetectedKeyboardType = kType
+            manualPageOverride = false
+        }
+        guard currentSettings.autoDetectLayout else { return }
+
+        if isNumericKeyboardType(kType) {
+            if !manualPageOverride && layoutContainer?.currentPage != .numpad {
+                wasAutoSwitchedToNumpad = true
+                layoutContainer?.showPage(.numpad)
+            }
+        } else if wasAutoSwitchedToNumpad {
+            wasAutoSwitchedToNumpad = false
+            if currentSettings.mode == .number123 {
+                layoutContainer?.showPage(.numpad)
+            } else {
+                layoutContainer?.showPage(.qwerty)
+            }
+        }
+    }
+
+    // MARK: - Key Wiring (Strict 1-Character Touch-Down)
 
     private func wireKeyButton(_ button: KeyButton) {
         switch button.action {
         case .globe:
             button.addTarget(self, action: #selector(handleGlobeTouch(_:forEvent:)), for: .allTouchEvents)
-            button.addTarget(self, action: #selector(handleTouchDownHaptic(_:)), for: .touchDown)
+            button.addTarget(self, action: #selector(handleGlobeTouchDownHaptic), for: .touchDown)
         case .backspace:
-            button.addTarget(self, action: #selector(handleBackspaceTouchDown(_:)), for: .touchDown)
-            button.addTarget(
-                self,
-                action: #selector(handleBackspaceTouchEnd(_:)),
-                for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit]
-            )
+            button.onTouchDownTrigger = { [weak self] _ in
+                self?.handleBackspaceTouchDown()
+            }
+            button.onTouchEndNotify = { [weak self] _ in
+                self?.cancelBackspaceTimers()
+            }
         default:
-            button.addTarget(self, action: #selector(handleTouchDownHaptic(_:)), for: .touchDown)
-            button.addTarget(self, action: #selector(handleKeyTouchUpInside(_:)), for: .touchUpInside)
+            button.onTouchDownTrigger = { [weak self] keyButton in
+                self?.handleKeyTouchDown(keyButton)
+            }
         }
     }
 
@@ -310,50 +499,70 @@ public final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    // MARK: - Toolbar Actions
+    @objc private func handleGlobeTouchDownHaptic() {
+        playHaptic(.light)
+    }
+
+    // MARK: - Toolbar & Sync Actions
+
+    private func selectProfile(_ preset: ProfilePreset) {
+        playHaptic(.light)
+        cancelAllTimers()
+        hasPendingWordChars = false
+        numpadDigitCounter = 0
+        wasAutoSwitchedToNumpad = false
+        manualPageOverride = false
+
+        config.activeProfile = preset
+        AutoDropConfig.saveConfiguration(config)
+        applyFullConfiguration(syncPageForMode: true, layoutNow: true)
+    }
+
+    private func cycleProfilePreset() {
+        let all = ProfilePreset.allCases
+        guard let idx = all.firstIndex(of: config.activeProfile) else { return }
+        let next = all[(idx + 1) % all.count]
+        selectProfile(next)
+    }
 
     private func selectMode(_ mode: AutoDropMode) {
         playHaptic(.light)
-        cancelDebounceTimer()
+        cancelAllTimers()
         hasPendingWordChars = false
+        numpadDigitCounter = 0
+        wasAutoSwitchedToNumpad = false
+        manualPageOverride = isNumericKeyboardType(textDocumentProxy.keyboardType ?? .default) && (mode != .number123)
 
-        settings.mode = mode
-        AutoDropConfig.save(settings)
+        currentSettings.mode = mode
+        AutoDropConfig.saveConfiguration(config)
 
-        switch mode {
-        case .number123:
-            layoutContainer?.showPage(.numpad)
-        case .off, .abc, .word:
-            layoutContainer?.showPage(.qwerty)
-        }
-
-        toolbarView.update(with: settings, isResizerOpen: isResizerOpen)
-        resizerOverlay.update(with: settings)
+        applyFullConfiguration(syncPageForMode: true, layoutNow: false)
     }
 
-    private func cycleDelayPreset() {
+    private func cycleQuickChip() {
         playHaptic(.light)
-        switch settings.mode {
-        case .number123, .off, .abc:
-            let next = AutoDropConfig.nextPreset(
-                after: settings.numberDelaySeconds,
-                in: AutoDropConfig.delayPresets
+        switch currentSettings.mode {
+        case .off, .abc:
+            let next = AutoDropConfig.nextIntPreset(
+                after: currentSettings.abcFlushDelayMs,
+                in: AutoDropConfig.abcFlushPresets
             )
-            settings.numberDelaySeconds = next
-        case .word:
-            if settings.wordTrigger == .onSpacebar {
-                settings.wordTrigger = .onPause
-            } else {
-                let next = AutoDropConfig.nextPreset(
-                    after: settings.wordDelaySeconds,
-                    in: AutoDropConfig.wordDelayPresets
-                )
-                settings.wordDelaySeconds = next
+            currentSettings.abcFlushDelayMs = next
+        case .number123:
+            let triggers = NumberTriggerMode.allCases
+            if let idx = triggers.firstIndex(of: currentSettings.numberTrigger) {
+                currentSettings.numberTrigger = triggers[(idx + 1) % triggers.count]
             }
+            numpadDigitCounter = 0
+            cancelDebounceTimer()
+        case .word:
+            let triggers = WordTriggerMode.allCases
+            if let idx = triggers.firstIndex(of: currentSettings.wordTrigger) {
+                currentSettings.wordTrigger = triggers[(idx + 1) % triggers.count]
+            }
+            cancelDebounceTimer()
         }
-        AutoDropConfig.save(settings)
-        toolbarView.update(with: settings, isResizerOpen: isResizerOpen)
-        resizerOverlay.update(with: settings)
+        saveAndRefreshAllUI()
     }
 
     private func toggleResizerOverlay() {
@@ -363,11 +572,11 @@ public final class KeyboardViewController: UIInputViewController {
 
     private func setResizerOverlayVisible(_ visible: Bool) {
         isResizerOpen = visible
-        toolbarView.update(with: settings, isResizerOpen: isResizerOpen)
+        toolbarView.update(with: config, theme: resolvedTheme, isDrawerOpen: isResizerOpen)
         resizerOverlay.layer.removeAllAnimations()
 
         if visible {
-            resizerOverlay.update(with: settings)
+            resizerOverlay.update(with: config, theme: resolvedTheme)
             resizerOverlay.isHidden = false
             resizerOverlay.transform = CGAffineTransform(translationX: 0, y: -6.0)
             UIView.animate(
@@ -394,52 +603,115 @@ public final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    private func resetAllSettings() {
-        let defaults = AutoDropSettingsSnapshot.defaultValue
-        settings.numberDelaySeconds = defaults.numberDelaySeconds
-        settings.wordDelaySeconds = defaults.wordDelaySeconds
-        settings.wordTrigger = defaults.wordTrigger
-        settings.keyboardHeightPt = defaults.keyboardHeightPt
-        settings.keyFontSize = defaults.keyFontSize
-        settings.keyGapMode = defaults.keyGapMode
-        settings.hapticsEnabled = defaults.hapticsEnabled
+    private func resetActiveProfileSettings() {
+        cancelAllTimers()
+        hasPendingWordChars = false
+        numpadDigitCounter = 0
+        wasAutoSwitchedToNumpad = false
+        manualPageOverride = false
 
-        AutoDropConfig.save(settings)
+        let preset = config.activeProfile
+        config.profiles[preset.rawValue] = AutoDropProfileSettings.defaultSettings(for: preset)
+        AutoDropConfig.saveConfiguration(config)
         playHaptic(.medium)
-
-        toolbarView.update(with: settings, isResizerOpen: isResizerOpen)
-        resizerOverlay.update(with: settings)
-        layoutContainer?.updateFontSize(CGFloat(settings.keyFontSize), shiftState: shiftState)
-        layoutContainer?.updateGap(CGFloat(settings.keyGapMode.spacing))
-        updateKeyboardHeight(layoutNow: true)
+        applyFullConfiguration(syncPageForMode: true, layoutNow: true)
     }
 
-    // MARK: - Key Input Handling
-
-    @objc private func handleTouchDownHaptic(_ sender: KeyButton) {
-        switch sender.action {
-        case .dropReturn:
-            playHaptic(.medium)
-        default:
-            playHaptic(.light)
+    private func handlePasteSyncFromClipboard() {
+        guard hasFullAccess else {
+            resizerOverlay.setSyncStatusMessage("Enable Allow Full Access in Settings to paste sync or photos.", isError: true)
+            return
         }
+
+        let pasteboard = UIPasteboard.general
+        if pasteboard.hasStrings,
+           let raw = pasteboard.string,
+           let payload = AutoDropConfig.decodeSyncCode(raw) {
+            cancelAllTimers()
+            hasPendingWordChars = false
+            numpadDigitCounter = 0
+            wasAutoSwitchedToNumpad = false
+            manualPageOverride = false
+
+            config = payload.configuration
+            if let base64 = payload.photoBase64,
+               let jpegData = Data(base64Encoded: base64),
+               KeyboardImageHelper.saveJPEGData(jpegData) {
+                config.theme.hasBackgroundPhoto = true
+            } else {
+                config.theme.hasBackgroundPhoto = false
+                KeyboardImageHelper.deleteBackgroundImage()
+            }
+            AutoDropConfig.saveConfiguration(config)
+            applyFullConfiguration(syncPageForMode: true, layoutNow: true)
+            loadBackgroundPhotoAsync()
+            resizerOverlay.setSyncStatusMessage("Synced theme, photo & profiles from AutoDrop Host!")
+            playHaptic(.medium)
+            return
+        }
+
+        if pasteboard.hasImages {
+            let compressedJPEG = pasteboardImageData(from: pasteboard)
+                .flatMap { KeyboardImageHelper.downsampleAndCompress(imageData: $0) }
+                ?? pasteboard.image.flatMap { KeyboardImageHelper.downsampleAndCompress(image: $0) }
+
+            if let jpegData = compressedJPEG, KeyboardImageHelper.saveJPEGData(jpegData) {
+                config.theme.hasBackgroundPhoto = true
+                AutoDropConfig.saveConfiguration(config)
+                applyFullConfiguration(syncPageForMode: false, layoutNow: false)
+                loadBackgroundPhotoAsync()
+                resizerOverlay.setSyncStatusMessage("Applied clipboard photo as keyboard background!")
+                playHaptic(.medium)
+                return
+            }
+        }
+
+        resizerOverlay.setSyncStatusMessage("No AutoDrop sync code or image found in clipboard.", isError: true)
     }
 
-    @objc private func handleKeyTouchUpInside(_ sender: KeyButton) {
-        switch sender.action {
+    private func pasteboardImageData(from pasteboard: UIPasteboard) -> Data? {
+        let candidateTypes = [UTType.jpeg.identifier, UTType.png.identifier, UTType.image.identifier]
+        for typeId in candidateTypes {
+            if let data = pasteboard.data(forPasteboardType: typeId), !data.isEmpty {
+                return data
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Key Input Handling (Touch-Down)
+
+    private func handleKeyTouchDown(_ button: KeyButton) {
+        switch button.action {
         case .character(let char):
+            if currentSettings.mode != .abc {
+                playHaptic(.light)
+            }
             handleCharacterInput(char)
         case .shift:
+            playHaptic(.light)
             handleShiftTap()
         case .space:
+            playHaptic(.light)
             handleSpaceTap()
-        case .dropReturn:
-            handleDropReturnTap()
+        case .dotKey:
+            playHaptic(.medium)
+            handleDotKeyTap()
         case .switchToSymbols:
+            playHaptic(.light)
+            cancelBackspaceTimers()
+            wasAutoSwitchedToNumpad = false
+            manualPageOverride = true
             layoutContainer?.showPage(.symbols)
         case .switchToSecondarySymbols:
+            playHaptic(.light)
+            cancelBackspaceTimers()
+            wasAutoSwitchedToNumpad = false
+            manualPageOverride = true
             layoutContainer?.showPage(.secondarySymbols)
         case .switchToLetters:
+            playHaptic(.light)
+            cancelBackspaceTimers()
             handleSwitchToLetters()
         case .backspace, .globe:
             break
@@ -447,28 +719,74 @@ public final class KeyboardViewController: UIInputViewController {
     }
 
     private func handleCharacterInput(_ char: String) {
+        // Strict 1-character insert first
         textDocumentProxy.insertText(char)
 
         if shiftState == .uppercase && layoutContainer?.currentPage == .qwerty {
             shiftState = .lowercase
-            layoutContainer?.updateShiftState(.lowercase, fontSize: CGFloat(settings.keyFontSize))
+            layoutContainer?.updateShiftState(
+                .lowercase,
+                fontSize: CGFloat(currentSettings.keyFontSize),
+                theme: resolvedTheme
+            )
         }
 
-        switch settings.mode {
+        switch currentSettings.mode {
         case .off:
             break
+
         case .abc:
             if isAsciiLetter(char) {
                 hasPendingWordChars = false
-                triggerAutoDrop()
+                numpadDigitCounter = 0
+                let flushMs = AutoDropConfig.clampInt(currentSettings.abcFlushDelayMs, to: AutoDropConfig.abcFlushDelayRange)
+                if flushMs == 0 {
+                    triggerAutoDrop()
+                } else {
+                    abcFlushToken &+= 1
+                    let scheduledToken = abcFlushToken
+                    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(flushMs)) { [weak self] in
+                        guard let self = self,
+                              self.isViewVisible,
+                              self.currentSettings.mode == .abc,
+                              self.abcFlushToken == scheduledToken else { return }
+                        self.triggerAutoDrop()
+                    }
+                }
+            } else {
+                playHaptic(.light)
             }
+
         case .number123:
-            hasPendingWordChars = true
-            resetDebounceTimer(delay: settings.numberDelaySeconds)
+            if isAsciiDigit(char) {
+                numpadDigitCounter += 1
+                switch currentSettings.numberTrigger {
+                case .pause:
+                    resetDebounceTimer(delayMs: currentSettings.numberPauseDelayMs)
+                case .oneDigit:
+                    if numpadDigitCounter >= 1 {
+                        numpadDigitCounter = 0
+                        triggerAutoDrop()
+                    }
+                case .twoDigits:
+                    if numpadDigitCounter >= 2 {
+                        numpadDigitCounter = 0
+                        triggerAutoDrop()
+                    }
+                case .threeDigits:
+                    if numpadDigitCounter >= 3 {
+                        numpadDigitCounter = 0
+                        triggerAutoDrop()
+                    }
+                }
+            } else if currentSettings.numberTrigger == .pause && numpadDigitCounter > 0 {
+                resetDebounceTimer(delayMs: currentSettings.numberPauseDelayMs)
+            }
+
         case .word:
             hasPendingWordChars = true
-            if settings.wordTrigger == .onPause {
-                resetDebounceTimer(delay: settings.wordDelaySeconds)
+            if currentSettings.wordTrigger == .onPause || currentSettings.wordTrigger == .onBoth {
+                resetDebounceTimer(delayMs: currentSettings.wordPauseDelayMs)
             }
         }
     }
@@ -488,14 +806,19 @@ public final class KeyboardViewController: UIInputViewController {
             shiftState = .lowercase
         }
         lastShiftTapTime = now
-        layoutContainer?.updateShiftState(shiftState, fontSize: CGFloat(settings.keyFontSize))
+        layoutContainer?.updateShiftState(
+            shiftState,
+            fontSize: CGFloat(currentSettings.keyFontSize),
+            theme: resolvedTheme
+        )
     }
 
     private func handleSpaceTap() {
-        switch settings.mode {
+        switch currentSettings.mode {
         case .word:
-            if settings.wordTrigger == .onSpacebar {
+            if currentSettings.wordTrigger == .onSpacebar || currentSettings.wordTrigger == .onBoth {
                 if hasWordBeforeCursor() {
+                    cancelDebounceTimer()
                     hasPendingWordChars = false
                     triggerAutoDrop()
                 } else {
@@ -504,45 +827,48 @@ public final class KeyboardViewController: UIInputViewController {
             } else {
                 textDocumentProxy.insertText(" ")
                 if hasPendingWordChars || hasNonEmptyLineBeforeCursor() {
-                    resetDebounceTimer(delay: settings.wordDelaySeconds)
+                    resetDebounceTimer(delayMs: currentSettings.wordPauseDelayMs)
                 }
             }
         case .number123:
             textDocumentProxy.insertText(" ")
-            if hasPendingWordChars || hasNonEmptyLineBeforeCursor() {
-                resetDebounceTimer(delay: settings.numberDelaySeconds)
+            numpadDigitCounter = 0
+            if currentSettings.numberTrigger == .pause && hasNonEmptyLineBeforeCursor() {
+                resetDebounceTimer(delayMs: currentSettings.numberPauseDelayMs)
             }
         case .off, .abc:
             textDocumentProxy.insertText(" ")
         }
     }
 
-    private func handleDropReturnTap() {
+    private func handleDotKeyTap() {
+        // Dedicated bottom-right Dot (.) key replaces Return/Enter: inserts "." without moving to a new line.
         cancelDebounceTimer()
+        abcFlushToken &+= 1
         hasPendingWordChars = false
-
-        if settings.mode == .off {
-            textDocumentProxy.insertText("\n")
-        } else {
-            triggerAutoDrop()
-        }
+        numpadDigitCounter = 0
+        textDocumentProxy.insertText(".")
     }
 
     private func handleSwitchToLetters() {
-        if settings.mode == .number123 && layoutContainer?.currentPage == .numpad {
+        wasAutoSwitchedToNumpad = false
+        manualPageOverride = isNumericKeyboardType(textDocumentProxy.keyboardType ?? .default)
+        if currentSettings.mode == .number123 && layoutContainer?.currentPage == .numpad {
             cancelDebounceTimer()
             hasPendingWordChars = false
-            settings.mode = .off
-            AutoDropConfig.save(settings)
-            toolbarView.update(with: settings, isResizerOpen: isResizerOpen)
-            resizerOverlay.update(with: settings)
+            numpadDigitCounter = 0
+            currentSettings.mode = .off
+            AutoDropConfig.saveConfiguration(config)
+            applyFullConfiguration(syncPageForMode: true, layoutNow: false)
+        } else {
+            layoutContainer?.showPage(.qwerty)
         }
-        layoutContainer?.showPage(.qwerty)
     }
 
     // MARK: - Backspace & Hold-to-Delete
 
-    @objc private func handleBackspaceTouchDown(_ sender: KeyButton) {
+    private func handleBackspaceTouchDown() {
+        abcFlushToken &+= 1
         playHaptic(.light)
         performBackspaceStep()
 
@@ -562,10 +888,6 @@ public final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    @objc private func handleBackspaceTouchEnd(_ sender: KeyButton) {
-        cancelBackspaceTimers()
-    }
-
     private func accelerateBackspaceRepeat() {
         backspaceRepeatTimer?.invalidate()
         backspaceRepeatTimer = Timer.scheduledTimer(withTimeInterval: 0.045, repeats: true) { [weak self] _ in
@@ -575,35 +897,49 @@ public final class KeyboardViewController: UIInputViewController {
 
     private func performBackspaceStep() {
         textDocumentProxy.deleteBackward()
+        if numpadDigitCounter > 0 {
+            numpadDigitCounter -= 1
+        }
 
         if textDocumentProxy.documentContextBeforeInput != nil && !hasNonEmptyLineBeforeCursor() {
             hasPendingWordChars = false
+            numpadDigitCounter = 0
             cancelDebounceTimer()
         } else if debounceTimer != nil {
-            switch settings.mode {
-            case .number123:
-                resetDebounceTimer(delay: settings.numberDelaySeconds)
-            case .word where settings.wordTrigger == .onPause:
-                resetDebounceTimer(delay: settings.wordDelaySeconds)
+            switch currentSettings.mode {
+            case .number123 where currentSettings.numberTrigger == .pause:
+                resetDebounceTimer(delayMs: currentSettings.numberPauseDelayMs)
+            case .word where currentSettings.wordTrigger == .onPause || currentSettings.wordTrigger == .onBoth:
+                resetDebounceTimer(delayMs: currentSettings.wordPauseDelayMs)
             default:
                 break
             }
         }
     }
 
-    // MARK: - Smart Auto-Drop Engine
+    // MARK: - Auto-Drop Execution
 
     func triggerAutoDrop() {
         cancelDebounceTimer()
         hasPendingWordChars = false
-        textDocumentProxy.insertText("\n")
+        numpadDigitCounter = 0
+
+        if currentSettings.dotOnlyNoNewline {
+            textDocumentProxy.insertText(".")
+        } else {
+            if currentSettings.autoDotBeforeDrop {
+                textDocumentProxy.insertText(".")
+            }
+            textDocumentProxy.insertText("\n")
+        }
+
         toolbarView.flashActiveModePill()
     }
 
-    private func resetDebounceTimer(delay: TimeInterval) {
+    private func resetDebounceTimer(delayMs: Int) {
         cancelDebounceTimer()
-        let clampedDelay = max(0.05, delay)
-        debounceTimer = Timer.scheduledTimer(withTimeInterval: clampedDelay, repeats: false) { [weak self] _ in
+        let clampedSec = max(0.02, Double(delayMs) / 1000.0)
+        debounceTimer = Timer.scheduledTimer(withTimeInterval: clampedSec, repeats: false) { [weak self] _ in
             self?.triggerAutoDrop()
         }
     }
@@ -622,6 +958,7 @@ public final class KeyboardViewController: UIInputViewController {
     }
 
     private func cancelAllTimers() {
+        abcFlushToken &+= 1
         cancelDebounceTimer()
         cancelBackspaceTimers()
     }
@@ -633,6 +970,13 @@ public final class KeyboardViewController: UIInputViewController {
             return false
         }
         return (65...90).contains(scalar.value) || (97...122).contains(scalar.value)
+    }
+
+    private func isAsciiDigit(_ text: String) -> Bool {
+        guard text.unicodeScalars.count == 1, let scalar = text.unicodeScalars.first else {
+            return false
+        }
+        return (48...57).contains(scalar.value)
     }
 
     private func hasWordBeforeCursor() -> Bool {
@@ -651,7 +995,7 @@ public final class KeyboardViewController: UIInputViewController {
     }
 
     private func playHaptic(_ style: UIImpactFeedbackGenerator.FeedbackStyle) {
-        guard settings.hapticsEnabled, hasFullAccess else { return }
+        guard currentSettings.hapticsEnabled, hasFullAccess else { return }
         switch style {
         case .medium:
             let generator = impactMedium ?? UIImpactFeedbackGenerator(style: .medium)

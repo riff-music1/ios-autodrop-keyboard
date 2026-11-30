@@ -72,8 +72,9 @@ jobs:
           echo "$EXT_FILE_INFO" | grep -q "Mach-O"
           echo "$EXT_FILE_INFO" | grep -q "arm64"
 
-          # Verify KeyboardViewController ObjC runtime metadata is preserved in Release binary
-          otool -ov "$EXT_BIN" | grep -q "KeyboardViewController"
+          # Verify KeyboardViewController ObjC runtime metadata is preserved in Release binary (avoid grep -q SIGPIPE)
+          OTOOL_OUT=$(otool -ov "$EXT_BIN")
+          printf '%s\n' "$OTOOL_OUT" | grep -F "KeyboardViewController" >/dev/null
 
           # 3. Inspect compiled Extension Info.plist with PlistBuddy
           PKG_TYPE=$(/usr/libexec/PlistBuddy -c "Print :CFBundlePackageType" "$EXT_PLIST")
@@ -85,6 +86,7 @@ jobs:
           BUNDLE_VER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$EXT_PLIST")
           REQ_OPEN=$(/usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionAttributes:RequestsOpenAccess" "$EXT_PLIST")
           ASCII_CAP=$(/usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionAttributes:IsASCIICapable" "$EXT_PLIST")
+          RTL_PREF=$(/usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionAttributes:PrefersRightToLeft" "$EXT_PLIST")
           PRIMARY_LANG=$(/usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionAttributes:PrimaryLanguage" "$EXT_PLIST")
 
           echo "Ext Info.plist -> PkgType=$PKG_TYPE Point=$EXT_POINT Principal=$PRINCIPAL_CLASS Region=$DEV_REGION Display=$DISP_NAME Ver=$SHORT_VER ($BUNDLE_VER)"
@@ -97,6 +99,7 @@ jobs:
           test "$BUNDLE_VER" = "1"
           test "$REQ_OPEN" = "true"
           test "$ASCII_CAP" = "true"
+          test "$RTL_PREF" = "false"
           test "$PRIMARY_LANG" = "en-US"
 
           if /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionMainStoryboard" "$EXT_PLIST" >/dev/null 2>&1; then
@@ -110,6 +113,7 @@ jobs:
           HOST_PKG=$(/usr/libexec/PlistBuddy -c "Print :CFBundlePackageType" "$HOST_PLIST")
           echo "Host ID=$HOST_ID ($HOST_PKG), Ext ID=$EXT_ID"
           test "$HOST_ID" = "com.autodrop.keyboard"
+          test "$EXT_ID" = "com.autodrop.keyboard.ext"
           test "$HOST_PKG" = "APPL"
           case "$EXT_ID" in
             "${HOST_ID}."*) ;;
@@ -119,6 +123,10 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :UILaunchScreen" "$HOST_PLIST" >/dev/null
           INDIRECT_EVENTS=$(/usr/libexec/PlistBuddy -c "Print :UIApplicationSupportsIndirectInputEvents" "$HOST_PLIST")
           test "$INDIRECT_EVENTS" = "true"
+          if /usr/libexec/PlistBuddy -c "Print :UIApplicationSceneManifest" "$HOST_PLIST" >/dev/null 2>&1; then
+            echo "ERROR: UIApplicationSceneManifest must not exist in host Info.plist"
+            exit 1
+          fi
 
           # 5. Confirm zero entitlements & no application-groups or embedded libswift dylibs
           if find . -name "*.entitlements" | grep -q .; then
@@ -129,7 +137,7 @@ jobs:
             echo "ERROR: entitlement files found in compiled bundle"
             exit 1
           fi
-          if grep -rn "application-groups" "$HOST_PLIST" "$EXT_PLIST" >/dev/null 2>&1; then
+          if plutil -p "$HOST_PLIST" "$EXT_PLIST" | grep -F "application-groups" >/dev/null 2>&1; then
             echo "ERROR: application-groups found in compiled plists"
             exit 1
           fi
