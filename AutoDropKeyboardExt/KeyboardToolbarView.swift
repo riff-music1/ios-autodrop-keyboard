@@ -59,7 +59,7 @@ final class KeyboardToolbarView: UIView {
             button.layer.cornerRadius = 8.0
             button.layer.cornerCurve = .continuous
             button.tag = index
-            button.setContentHuggingPriority(.required, for: .horizontal)
+            button.setContentHuggingPriority(.defaultHigh, for: .horizontal)
             button.setContentCompressionResistancePriority(UILayoutPriority(998), for: .horizontal)
             button.addTarget(self, action: #selector(handleModeTapped(_:)), for: .touchDown)
             modeButtons[mode] = button
@@ -111,16 +111,32 @@ final class KeyboardToolbarView: UIView {
         addSubview(bottomHairline)
 
         let safeGuide = safeAreaLayoutGuide
-        NSLayoutConstraint.activate([
-            mainStack.leadingAnchor.constraint(equalTo: safeGuide.leadingAnchor, constant: 6.0),
-            mainStack.trailingAnchor.constraint(equalTo: safeGuide.trailingAnchor, constant: -6.0),
-            mainStack.topAnchor.constraint(equalTo: topAnchor),
-            mainStack.bottomAnchor.constraint(equalTo: bottomAnchor),
+        let mainLeading = mainStack.leadingAnchor.constraint(equalTo: safeGuide.leadingAnchor, constant: 6.0)
+        mainLeading.priority = UILayoutPriority(998)
+        let mainTrailing = mainStack.trailingAnchor.constraint(equalTo: safeGuide.trailingAnchor, constant: -6.0)
+        mainTrailing.priority = UILayoutPriority(998)
+        let mainTop = mainStack.topAnchor.constraint(equalTo: topAnchor)
+        mainTop.priority = UILayoutPriority(998)
+        let mainBottom = mainStack.bottomAnchor.constraint(equalTo: bottomAnchor)
+        mainBottom.priority = UILayoutPriority(998)
+        let hairlineHeight = bottomHairline.heightAnchor.constraint(equalToConstant: 0.5)
+        hairlineHeight.priority = UILayoutPriority(998)
+        let hairlineLeading = bottomHairline.leadingAnchor.constraint(equalTo: leadingAnchor)
+        hairlineLeading.priority = UILayoutPriority(998)
+        let hairlineTrailing = bottomHairline.trailingAnchor.constraint(equalTo: trailingAnchor)
+        hairlineTrailing.priority = UILayoutPriority(998)
+        let hairlineBottom = bottomHairline.bottomAnchor.constraint(equalTo: bottomAnchor)
+        hairlineBottom.priority = UILayoutPriority(998)
 
-            bottomHairline.leadingAnchor.constraint(equalTo: leadingAnchor),
-            bottomHairline.trailingAnchor.constraint(equalTo: trailingAnchor),
-            bottomHairline.bottomAnchor.constraint(equalTo: bottomAnchor),
-            bottomHairline.heightAnchor.constraint(equalToConstant: 0.5)
+        NSLayoutConstraint.activate([
+            mainLeading,
+            mainTrailing,
+            mainTop,
+            mainBottom,
+            hairlineLeading,
+            hairlineTrailing,
+            hairlineBottom,
+            hairlineHeight
         ])
     }
 
@@ -132,7 +148,7 @@ final class KeyboardToolbarView: UIView {
         button.layer.cornerRadius = 8.0
         button.layer.cornerCurve = .continuous
         button.layer.borderWidth = 1.0
-        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         button.setContentCompressionResistancePriority(UILayoutPriority(998), for: .horizontal)
     }
 

@@ -124,7 +124,20 @@ public enum KeyboardImageHelper {
     }
 
     public static func loadBackgroundImage() -> UIImage? {
-        guard let data = loadJPEGData() else { return nil }
+        guard let data = loadJPEGData(), !data.isEmpty else { return nil }
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else {
+            return nil
+        }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: Int(maxPixelDimension)
+        ]
+        if let cgThumb = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) {
+            return UIImage(cgImage: cgThumb, scale: 1.0, orientation: .up)
+        }
         return UIImage(data: data)
     }
 

@@ -59,12 +59,15 @@ final class KeyboardLayoutContainer {
 
         for grid in [qwertyGrid, symbolsGrid, secondarySymbolsGrid, numpadGrid] {
             rootView.addSubview(grid)
-            NSLayoutConstraint.activate([
-                grid.topAnchor.constraint(equalTo: rootView.topAnchor),
-                grid.bottomAnchor.constraint(equalTo: rootView.bottomAnchor),
-                grid.leadingAnchor.constraint(equalTo: rootView.leadingAnchor),
-                grid.trailingAnchor.constraint(equalTo: rootView.trailingAnchor)
-            ])
+            let top = grid.topAnchor.constraint(equalTo: rootView.topAnchor)
+            top.priority = UILayoutPriority(998)
+            let bottom = grid.bottomAnchor.constraint(equalTo: rootView.bottomAnchor)
+            bottom.priority = UILayoutPriority(998)
+            let leading = grid.leadingAnchor.constraint(equalTo: rootView.leadingAnchor)
+            leading.priority = UILayoutPriority(998)
+            let trailing = grid.trailingAnchor.constraint(equalTo: rootView.trailingAnchor)
+            trailing.priority = UILayoutPriority(998)
+            NSLayoutConstraint.activate([top, bottom, leading, trailing])
         }
 
         updateGlobeVisibility(needsGlobe)

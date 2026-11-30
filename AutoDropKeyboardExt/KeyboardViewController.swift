@@ -15,6 +15,7 @@ public final class KeyboardViewController: UIInputViewController {
     private var lastShiftTapTime: TimeInterval = 0
     private var isResizerOpen = false
     private var isViewVisible = false
+    private var hasBuiltKeyboardUI = false
     private var hasPendingWordChars = false
     private var numpadDigitCounter = 0
     private var wasAutoSwitchedToNumpad = false
@@ -45,16 +46,7 @@ public final class KeyboardViewController: UIInputViewController {
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-
-        resolvedTheme = ResolvedKeyboardTheme.resolve(from: config.theme)
-        view.backgroundColor = resolvedTheme.background
-        inputView?.allowsSelfSizing = true
-
-        setupRootContainer()
-        setupViews()
-        setupHeightConstraint()
-        applyFullConfiguration(syncPageForMode: true, layoutNow: false)
-        loadBackgroundPhotoAsync()
+        performSafeShellInitialization()
     }
 
     public override func viewWillAppear(_ animated: Bool) {
@@ -62,15 +54,21 @@ public final class KeyboardViewController: UIInputViewController {
         isViewVisible = true
         manualPageOverride = false
         lastDetectedKeyboardType = nil
-        reloadConfigurationFromDisk(layoutNow: false)
-        layoutContainer?.updateGlobeVisibility(needsInputModeSwitchKey)
-        updateKeyboardHeight(layoutNow: false)
-        applyContextAutoDetection()
+        if hasBuiltKeyboardUI {
+            reloadConfigurationFromDisk(layoutNow: false)
+            layoutContainer?.updateGlobeVisibility(needsInputModeSwitchKey)
+            updateKeyboardHeight(layoutNow: false)
+            applyContextAutoDetection()
+        } else {
+            config = AutoDropConfig.loadConfiguration()
+            ensureKeyboardUIBuiltIfReady()
+        }
     }
 
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         isViewVisible = true
+        ensureKeyboardUIBuiltIfReady()
         layoutContainer?.updateGlobeVisibility(needsInputModeSwitchKey)
         updateKeyboardHeight(layoutNow: true)
     }
@@ -84,6 +82,7 @@ public final class KeyboardViewController: UIInputViewController {
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        ensureKeyboardUIBuiltIfReady()
         layoutContainer?.updateGlobeVisibility(needsInputModeSwitchKey)
     }
 
@@ -112,6 +111,31 @@ public final class KeyboardViewController: UIInputViewController {
 
     // MARK: - Setup
 
+    private func performSafeShellInitialization() {
+        let fallbackBg = UIColor(hex: AutoDropPalette.backgroundHex)
+        view.backgroundColor = fallbackBg
+        rootContainerView.backgroundColor = fallbackBg
+        inputView?.allowsSelfSizing = true
+
+        resolvedTheme = ResolvedKeyboardTheme.resolve(from: config.theme)
+        view.backgroundColor = resolvedTheme.background
+        rootContainerView.backgroundColor = resolvedTheme.background
+
+        setupRootContainer()
+        ensureKeyboardUIBuiltIfReady()
+    }
+
+    private func ensureKeyboardUIBuiltIfReady() {
+        guard !hasBuiltKeyboardUI, view.bounds.width > 0 else { return }
+        hasBuiltKeyboardUI = true
+
+        setupViews()
+        setupHeightConstraint()
+        applyFullConfiguration(syncPageForMode: true, layoutNow: false)
+        applyContextAutoDetection()
+        loadBackgroundPhotoAsync()
+    }
+
     private func setupRootContainer() {
         rootContainerView.translatesAutoresizingMaskIntoConstraints = false
         rootContainerView.clipsToBounds = true
@@ -129,21 +153,34 @@ public final class KeyboardViewController: UIInputViewController {
         rootContainerView.addSubview(backgroundImageView)
         rootContainerView.addSubview(photoDimView)
 
+        let rootBottom = rootContainerView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        rootBottom.priority = UILayoutPriority(999)
+
+        let bgBottom = backgroundImageView.bottomAnchor.constraint(equalTo: rootContainerView.bottomAnchor)
+        bgBottom.priority = UILayoutPriority(998)
+        let bgTrailing = backgroundImageView.trailingAnchor.constraint(equalTo: rootContainerView.trailingAnchor)
+        bgTrailing.priority = UILayoutPriority(998)
+
+        let dimBottom = photoDimView.bottomAnchor.constraint(equalTo: rootContainerView.bottomAnchor)
+        dimBottom.priority = UILayoutPriority(998)
+        let dimTrailing = photoDimView.trailingAnchor.constraint(equalTo: rootContainerView.trailingAnchor)
+        dimTrailing.priority = UILayoutPriority(998)
+
         NSLayoutConstraint.activate([
             rootContainerView.topAnchor.constraint(equalTo: view.topAnchor),
             rootContainerView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             rootContainerView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            rootContainerView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            rootBottom,
 
             backgroundImageView.topAnchor.constraint(equalTo: rootContainerView.topAnchor),
             backgroundImageView.leadingAnchor.constraint(equalTo: rootContainerView.leadingAnchor),
-            backgroundImageView.trailingAnchor.constraint(equalTo: rootContainerView.trailingAnchor),
-            backgroundImageView.bottomAnchor.constraint(equalTo: rootContainerView.bottomAnchor),
+            bgTrailing,
+            bgBottom,
 
             photoDimView.topAnchor.constraint(equalTo: rootContainerView.topAnchor),
             photoDimView.leadingAnchor.constraint(equalTo: rootContainerView.leadingAnchor),
-            photoDimView.trailingAnchor.constraint(equalTo: rootContainerView.trailingAnchor),
-            photoDimView.bottomAnchor.constraint(equalTo: rootContainerView.bottomAnchor)
+            dimTrailing,
+            dimBottom
         ])
     }
 
@@ -180,26 +217,42 @@ public final class KeyboardViewController: UIInputViewController {
 
         let safeGuide = rootContainerView.safeAreaLayoutGuide
 
+        let toolbarLeading = toolbarView.leadingAnchor.constraint(equalTo: rootContainerView.leadingAnchor)
+        toolbarLeading.priority = UILayoutPriority(998)
+        let toolbarTrailing = toolbarView.trailingAnchor.constraint(equalTo: rootContainerView.trailingAnchor)
+        toolbarTrailing.priority = UILayoutPriority(998)
+
         let gridTop = container.rootView.topAnchor.constraint(equalTo: toolbarView.bottomAnchor, constant: 6.0)
         gridTop.priority = UILayoutPriority(998)
+        let gridLeading = container.rootView.leadingAnchor.constraint(equalTo: safeGuide.leadingAnchor, constant: 4.0)
+        gridLeading.priority = UILayoutPriority(998)
+        let gridTrailing = container.rootView.trailingAnchor.constraint(equalTo: safeGuide.trailingAnchor, constant: -4.0)
+        gridTrailing.priority = UILayoutPriority(998)
         let gridBottom = container.rootView.bottomAnchor.constraint(equalTo: rootContainerView.bottomAnchor, constant: -4.0)
         gridBottom.priority = UILayoutPriority(998)
+
+        let overlayTop = resizerOverlay.topAnchor.constraint(equalTo: rootContainerView.topAnchor, constant: 4.0)
+        overlayTop.priority = UILayoutPriority(998)
+        let overlayLeading = resizerOverlay.leadingAnchor.constraint(equalTo: safeGuide.leadingAnchor, constant: 4.0)
+        overlayLeading.priority = UILayoutPriority(998)
+        let overlayTrailing = resizerOverlay.trailingAnchor.constraint(equalTo: safeGuide.trailingAnchor, constant: -4.0)
+        overlayTrailing.priority = UILayoutPriority(998)
         let overlayBottomLimit = resizerOverlay.bottomAnchor.constraint(lessThanOrEqualTo: rootContainerView.bottomAnchor, constant: -4.0)
         overlayBottomLimit.priority = UILayoutPriority(998)
 
         NSLayoutConstraint.activate([
             toolbarView.topAnchor.constraint(equalTo: rootContainerView.topAnchor),
-            toolbarView.leadingAnchor.constraint(equalTo: rootContainerView.leadingAnchor),
-            toolbarView.trailingAnchor.constraint(equalTo: rootContainerView.trailingAnchor),
+            toolbarLeading,
+            toolbarTrailing,
 
             gridTop,
-            container.rootView.leadingAnchor.constraint(equalTo: safeGuide.leadingAnchor, constant: 4.0),
-            container.rootView.trailingAnchor.constraint(equalTo: safeGuide.trailingAnchor, constant: -4.0),
+            gridLeading,
+            gridTrailing,
             gridBottom,
 
-            resizerOverlay.topAnchor.constraint(equalTo: rootContainerView.topAnchor, constant: 4.0),
-            resizerOverlay.leadingAnchor.constraint(equalTo: safeGuide.leadingAnchor, constant: 4.0),
-            resizerOverlay.trailingAnchor.constraint(equalTo: safeGuide.trailingAnchor, constant: -4.0),
+            overlayTop,
+            overlayLeading,
+            overlayTrailing,
             overlayBottomLimit
         ])
     }
@@ -371,6 +424,8 @@ public final class KeyboardViewController: UIInputViewController {
         photoDimView.backgroundColor = UIColor.black.withAlphaComponent(resolvedTheme.photoDimAlpha)
         photoDimView.isHidden = !config.theme.hasBackgroundPhoto
         backgroundImageView.isHidden = !config.theme.hasBackgroundPhoto
+
+        guard hasBuiltKeyboardUI else { return }
 
         let skipLettersAnim = (settings.mode == .abc)
         layoutContainer?.applyTheme(

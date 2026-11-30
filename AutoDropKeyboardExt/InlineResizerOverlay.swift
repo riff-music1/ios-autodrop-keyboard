@@ -135,7 +135,9 @@ final class InlineResizerOverlay: UIView {
         pasteSyncButton.titleLabel?.font = .systemFont(ofSize: 11.5, weight: .bold)
         pasteSyncButton.layer.cornerRadius = 8.0
         pasteSyncButton.layer.cornerCurve = .continuous
-        pasteSyncButton.heightAnchor.constraint(equalToConstant: 30.0).isActive = true
+        let pasteHeight = pasteSyncButton.heightAnchor.constraint(equalToConstant: 30.0)
+        pasteHeight.priority = UILayoutPriority(998)
+        pasteHeight.isActive = true
         pasteSyncButton.addTarget(self, action: #selector(handlePasteSyncTapped), for: .touchUpInside)
 
         syncStatusLabel.font = .systemFont(ofSize: 10.5, weight: .medium)
@@ -258,7 +260,9 @@ final class InlineResizerOverlay: UIView {
         hapticsRow.axis = .horizontal
         hapticsRow.alignment = .center
         hapticsRow.spacing = 8.0
-        hapticsRow.heightAnchor.constraint(equalToConstant: 32.0).isActive = true
+        let hapticsHeight = hapticsRow.heightAnchor.constraint(equalToConstant: 32.0)
+        hapticsHeight.priority = UILayoutPriority(998)
+        hapticsHeight.isActive = true
 
         [
             pasteSyncButton,
@@ -286,26 +290,44 @@ final class InlineResizerOverlay: UIView {
         let desiredScrollHeight = scrollView.heightAnchor.constraint(equalToConstant: 152.0)
         desiredScrollHeight.priority = UILayoutPriority(750)
 
+        let headerTop = headerStack.topAnchor.constraint(equalTo: topAnchor, constant: 8.0)
+        headerTop.priority = UILayoutPriority(998)
+        let headerLeading = headerStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10.0)
+        headerLeading.priority = UILayoutPriority(998)
+        let headerTrailing = headerStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10.0)
+        headerTrailing.priority = UILayoutPriority(998)
         let headerHeight = headerStack.heightAnchor.constraint(equalToConstant: 28.0)
         headerHeight.priority = UILayoutPriority(998)
 
+        let scrollTop = scrollView.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 6.0)
+        scrollTop.priority = UILayoutPriority(998)
+        let scrollLeading = scrollView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10.0)
+        scrollLeading.priority = UILayoutPriority(998)
+        let scrollTrailing = scrollView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10.0)
+        scrollTrailing.priority = UILayoutPriority(998)
+        let scrollBottom = scrollView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8.0)
+        scrollBottom.priority = UILayoutPriority(998)
+
+        let controlsWidth = controlsStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor)
+        controlsWidth.priority = UILayoutPriority(998)
+
         NSLayoutConstraint.activate([
-            headerStack.topAnchor.constraint(equalTo: topAnchor, constant: 8.0),
-            headerStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10.0),
-            headerStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10.0),
+            headerTop,
+            headerLeading,
+            headerTrailing,
             headerHeight,
 
-            scrollView.topAnchor.constraint(equalTo: headerStack.bottomAnchor, constant: 6.0),
-            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10.0),
-            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10.0),
-            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8.0),
+            scrollTop,
+            scrollLeading,
+            scrollTrailing,
+            scrollBottom,
             desiredScrollHeight,
 
             controlsStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
             controlsStack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
             controlsStack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
             controlsStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -4.0),
-            controlsStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor)
+            controlsWidth
         ])
     }
 
@@ -361,7 +383,9 @@ final class InlineResizerOverlay: UIView {
         button.layer.cornerRadius = 7.0
         button.layer.cornerCurve = .continuous
         button.tag = tag
-        button.heightAnchor.constraint(equalToConstant: 26.0).isActive = true
+        let btnHeight = button.heightAnchor.constraint(equalToConstant: 26.0)
+        btnHeight.priority = UILayoutPriority(998)
+        btnHeight.isActive = true
     }
 
     private func makeTitledSegmentedRow(title: String, stack: UIStackView) -> UIStackView {
@@ -370,7 +394,9 @@ final class InlineResizerOverlay: UIView {
         row.axis = .horizontal
         row.alignment = .center
         row.spacing = 6.0
-        row.heightAnchor.constraint(equalToConstant: 28.0).isActive = true
+        let rowHeight = row.heightAnchor.constraint(equalToConstant: 28.0)
+        rowHeight.priority = UILayoutPriority(998)
+        rowHeight.isActive = true
         return row
     }
 
@@ -381,7 +407,9 @@ final class InlineResizerOverlay: UIView {
         row.axis = .horizontal
         row.alignment = .center
         row.spacing = 6.0
-        row.heightAnchor.constraint(equalToConstant: 28.0).isActive = true
+        let rowHeight = row.heightAnchor.constraint(equalToConstant: 28.0)
+        rowHeight.priority = UILayoutPriority(998)
+        rowHeight.isActive = true
         return row
     }
 
@@ -399,7 +427,9 @@ final class InlineResizerOverlay: UIView {
         row.axis = .horizontal
         row.alignment = .center
         row.spacing = 8.0
-        row.heightAnchor.constraint(equalToConstant: 32.0).isActive = true
+        let rowHeight = row.heightAnchor.constraint(equalToConstant: 32.0)
+        rowHeight.priority = UILayoutPriority(998)
+        rowHeight.isActive = true
         return row
     }
 
